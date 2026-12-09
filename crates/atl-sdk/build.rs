@@ -19,6 +19,9 @@ struct Source {
     only: Option<&'static str>,
     /// Drop paths that start with this.
     skip: Option<&'static str>,
+    /// Path parameters that identify the caller's site (`cloudId`, the Assets
+    /// `workspaceId`): optional in the catalog, because `atl` finds them.
+    filled: &'static [&'static str],
 }
 
 const fn src(file: &'static str, prefix: &'static str) -> Source {
@@ -27,6 +30,7 @@ const fn src(file: &'static str, prefix: &'static str) -> Source {
         prefix,
         only: None,
         skip: None,
+        filled: &[],
     }
 }
 
@@ -44,6 +48,7 @@ const CATALOGS: &[(&str, &[Source])] = &[
             prefix: "/rest",
             only: None,
             skip: Some("/agile/"),
+            filled: &[],
         }],
     ),
     (
@@ -53,6 +58,7 @@ const CATALOGS: &[(&str, &[Source])] = &[
             prefix: "/rest",
             only: Some("/agile/"),
             skip: None,
+            filled: &[],
         }],
     ),
     (
@@ -60,6 +66,58 @@ const CATALOGS: &[(&str, &[Source])] = &[
         &[src("jira-software-cloud.json", "")],
     ),
     ("jsm-cloud", &[src("jsm-cloud.json", "")]),
+    // The JSM Data Center document repeats the whole Jira platform API and
+    // adds Assets; keep only the service desk API here, and Assets below.
+    (
+        "jsm-dc",
+        &[Source {
+            file: "jsm-dc.json",
+            prefix: "/rest",
+            only: Some("/servicedeskapi/"),
+            skip: None,
+            filled: &[],
+        }],
+    ),
+    // The services below run behind the API gateway on Cloud, so their paths
+    // are relative to it (see `CloudRoot` in `src/catalog.rs`).
+    (
+        "jsm-ops-cloud",
+        &[Source {
+            filled: &["cloudId"],
+            ..src("jsm-ops-cloud.json", "/jsm/ops")
+        }],
+    ),
+    (
+        "assets-cloud",
+        &[Source {
+            filled: &["workspaceId"],
+            ..src(
+                "assets-cloud.json",
+                "/jsm/assets/workspace/{workspaceId}/v1",
+            )
+        }],
+    ),
+    (
+        "assets-dc",
+        &[Source {
+            file: "jsm-dc.json",
+            prefix: "/rest",
+            only: Some("/assets/"),
+            skip: None,
+            filled: &[],
+        }],
+    ),
+    (
+        "compass-cloud",
+        &[
+            src("compass-cloud.json", ""),
+            Source {
+                filled: &["cloudId"],
+                ..src("compass-ops-cloud.json", "/compass/cloud/{cloudId}/ops")
+            },
+        ],
+    ),
+    ("audit-log-cloud", &[src("audit-log-cloud.json", "")]),
     (
         "confluence-cloud",
         &[src("confluence-v2-cloud.json", "/wiki/api/v2")],
@@ -278,15 +336,7 @@ impl Builder {
                 let Some(op) = item.get(*method) else {
                     continue;
                 };
-                self.add_operation(
-                    spec,
-                    &tag_docs,
-                    source.prefix,
-                    raw_path,
-                    method,
-                    op,
-                    path_params,
-                );
+                self.add_operation(spec, &tag_docs, source, raw_path, method, op, path_params);
             }
         }
     }
@@ -296,7 +346,7 @@ impl Builder {
         &mut self,
         spec: &Value,
         tag_docs: &HashMap<&str, &str>,
-        prefix: &str,
+        source: &Source,
         raw_path: &str,
         method: &str,
         op: &Value,
@@ -332,8 +382,50 @@ impl Builder {
         });
         self.names.insert((tag, name.clone()));
 
+        let path = format!("{}{raw_path}", source.prefix.trim_end_matches('/'));
         let start = self.params.len();
         self.add_params(spec, path_params, op.get("parameters"));
+        // A prefix taken from the document's server URL can hold variables
+        // (`{cloudId}`) that no operation declares; they are path parameters.
+        for variable in path
+            .split('{')
+            .skip(1)
+            .filter_map(|rest| rest.split_once('}'))
+        {
+            let name = variable.0;
+            let declared = self.params[start..]
+                .iter()
+                .any(|param| param["in"] == "path" && param["name"] == name);
+            if !declared {
+                let flag = unique(&kebab(name), |candidate| {
+                    self.params[start..]
+                        .iter()
+                        .any(|param| param["flag"] == candidate)
+                });
+                self.params.push(json!({
+                    "name": name,
+                    "flag": flag,
+                    "in": "path",
+                    "required": true,
+                    "description": format!("`{name}` from the API's base URL."),
+                    "schema": {"type": "string"},
+                }));
+            }
+        }
+        for param in &mut self.params[start..] {
+            let name = param["name"].as_str().unwrap_or_default().to_owned();
+            if param["in"] == "path" && source.filled.contains(&name.as_str()) {
+                let described = param["description"].as_str().unwrap_or_default().trim_end();
+                let note = "Leave it out: `atl` finds it from your login.";
+                param["description"] = if described.is_empty() {
+                    note.into()
+                } else {
+                    format!("{note} {described}").into()
+                };
+                param["required"] = false.into();
+                param["filled"] = true.into();
+            }
+        }
         let end = self.params.len();
 
         let mut out = Map::new();
@@ -341,10 +433,7 @@ impl Builder {
         out.insert("name".into(), name.into());
         out.insert("tag".into(), tag.into());
         out.insert("method".into(), method.to_ascii_uppercase().into());
-        out.insert(
-            "path".into(),
-            format!("{}{raw_path}", prefix.trim_end_matches('/')).into(),
-        );
+        out.insert("path".into(), path.into());
         if let Some(summary) = summary.filter(|s| !s.is_empty()) {
             out.insert("summary".into(), summary.into());
         }

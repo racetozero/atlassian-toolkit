@@ -1,6 +1,6 @@
 //! Building, sending, and verifying requests.
 
-use crate::catalog::{self, Catalog, HttpMethod, Operation, ParamLocation, ServiceDef};
+use crate::catalog::{self, Catalog, CloudRoot, HttpMethod, Operation, ParamLocation, ServiceDef};
 use crate::config::{Auth, Config, Connection, Deployment, Family};
 use crate::error::{Error, HttpError, Result};
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
@@ -218,6 +218,9 @@ pub struct Client {
     /// and refreshed OAuth tokens.
     secrets: std::sync::Arc<SecretSlots>,
     refreshing: std::sync::Arc<RefreshLocks>,
+    /// The Jira login's site IDs (`cloudId`, Assets `workspaceId`), found on
+    /// first use. Every service with site IDs uses the Jira login.
+    site_ids: std::sync::Arc<[std::sync::OnceLock<String>; 2]>,
     /// The config file the connections came from; refreshed OAuth tokens
     /// are saved there.
     config_path: Option<PathBuf>,
@@ -337,6 +340,7 @@ impl Client {
             connections,
             secrets: Default::default(),
             refreshing: Default::default(),
+            site_ids: Default::default(),
             config_path: config.path.clone(),
             deployment_override: None,
             read_only,
@@ -364,6 +368,7 @@ impl Client {
             connections: slots,
             secrets: Default::default(),
             refreshing: Default::default(),
+            site_ids: Default::default(),
             config_path: None,
             deployment_override: None,
             read_only: false,
@@ -547,7 +552,7 @@ impl Client {
                 .or_else(|| args.params.get(param.flag.as_ref()))
                 .filter(|value| !value.is_null());
             let Some(value) = value else {
-                if param.required {
+                if param.required || param.filled {
                     return Err(Error::Invalid(format!(
                         "operation `{}` needs parameter `{}` (CLI flag --{}); see `atl schema {}.{}`",
                         op.id, param.name, param.flag, service.name, op.id
@@ -651,7 +656,8 @@ impl Client {
         }
 
         let (base, auth, missing_credentials, read_only) = self.base(service.family);
-        let mut url = Url::parse(&format!("{base}{path}")).map_err(|err| {
+        let root = self.root(service, &base);
+        let mut url = Url::parse(&format!("{root}{path}")).map_err(|err| {
             Error::Invalid(format!(
                 "base URL `{base}` for {} is not a valid URL ({err}); run `atl auth login` to fix it",
                 service.family
@@ -676,6 +682,131 @@ impl Client {
             body => request.body = body,
         }
         Ok(request)
+    }
+
+    /// The URL that the service's catalog paths are relative to, for the
+    /// family's base URL `base` (see [`CloudRoot`]).
+    fn root(&self, service: &ServiceDef, base: &str) -> String {
+        if self.deployment(service.family) == Deployment::DataCenter {
+            return base.to_owned();
+        }
+        match (service.cloud_root, base.split_once("/ex/")) {
+            (CloudRoot::Site, _) | (CloudRoot::JiraGateway, Some(_)) => base.to_owned(),
+            (CloudRoot::Gateway, Some((api_server, _))) => api_server.to_owned(),
+            (CloudRoot::Gateway | CloudRoot::JiraGateway, None) => format!("{base}/gateway/api"),
+        }
+    }
+
+    /// [`Client::prepare`], after filling in the site IDs (`cloudId`, the
+    /// Assets `workspaceId`) that `args` leaves out. Finding an ID the first
+    /// time sends a read to the site.
+    pub async fn prepare_call(
+        &self,
+        service: &ServiceDef,
+        catalog: &Catalog,
+        op: &Operation,
+        args: &CallArgs,
+    ) -> Result<PreparedRequest> {
+        let mut filled: Option<CallArgs> = None;
+        for param in catalog.params_of(op).iter().filter(|p| p.filled) {
+            let id = match param.name.as_ref() {
+                "cloudId" => SiteId::CloudId,
+                "workspaceId" => SiteId::AssetsWorkspace,
+                _ => continue,
+            };
+            let given = [param.name.as_ref(), param.flag.as_ref()]
+                .iter()
+                .any(|key| args.params.get(*key).is_some_and(|v| !v.is_null()));
+            if !given {
+                let value = self.site_id(service, id).await?;
+                filled
+                    .get_or_insert_with(|| args.clone())
+                    .params
+                    .insert(param.name.to_string(), value.into());
+            }
+        }
+        self.prepare(service, catalog, op, filled.as_ref().unwrap_or(args))
+    }
+
+    /// Finds one of the login's site IDs, once per client.
+    async fn site_id(&self, service: &ServiceDef, id: SiteId) -> Result<String> {
+        let slot = &self.site_ids[id as usize];
+        if let Some(value) = slot.get() {
+            return Ok(value.clone());
+        }
+        let family = service.family;
+        let Some(connection) = self.connection(family) else {
+            // No login: a dry run shows the request with a placeholder, and
+            // a real call stops at the missing credentials.
+            return Ok(match id {
+                SiteId::CloudId => "your-cloud-id",
+                SiteId::AssetsWorkspace => "your-workspace-id",
+            }
+            .to_owned());
+        };
+        let site = self.site_url(family);
+        let value = match id {
+            SiteId::CloudId => match gateway_cloud_id(&connection.base_url) {
+                Some(cloud_id) => cloud_id.to_owned(),
+                None => {
+                    let request = self.prepare_raw(
+                        family,
+                        HttpMethod::Get,
+                        "/_edge/tenant_info",
+                        &Map::new(),
+                        None,
+                    )?;
+                    let body = self.execute(&request).await?.value();
+                    body.get("cloudId")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                        .ok_or_else(|| {
+                            Error::Invalid(format!(
+                                "`atl api {}` needs the cloud ID of {site}, and {site}/_edge/tenant_info returned none; pass it with --cloud-id",
+                                service.name
+                            ))
+                        })?
+                }
+            },
+            SiteId::AssetsWorkspace => {
+                let path = "/rest/servicedeskapi/assets/workspace";
+                let request = self.prepare_raw(family, HttpMethod::Get, path, &Map::new(), None)?;
+                let body = self.execute(&request).await?.value();
+                body.pointer("/values/0/workspaceId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        Error::Invalid(format!(
+                            "{site} has no Assets workspace (GET {path} returned none); Assets needs Jira Service Management on the site, or pass the workspace ID with --workspace-id"
+                        ))
+                    })?
+            }
+        };
+        Ok(slot.get_or_init(|| value).clone())
+    }
+
+    /// [`Client::prepare_raw`] for a service: a relative path is relative to
+    /// the service's root, which is the API gateway for some Cloud services.
+    pub fn prepare_service_raw(
+        &self,
+        service: &ServiceDef,
+        method: HttpMethod,
+        path: &str,
+        query: &Map<String, Value>,
+        body: Option<Value>,
+    ) -> Result<PreparedRequest> {
+        let family = service.family;
+        let base = match self.connection(family) {
+            Some(connection) => connection.base_url.trim_end_matches('/').to_owned(),
+            None => family.placeholder_url(self.deployment(family)).to_owned(),
+        };
+        let root = self.root(service, &base);
+        if root == base || path.starts_with("http://") || path.starts_with("https://") {
+            return self.prepare_raw(family, method, path, query, body);
+        }
+        // The root has the base URL's origin, so the credentials may go there.
+        let url = format!("{root}/{}", path.trim_start_matches('/'));
+        self.prepare_raw(family, method, &url, query, body)
     }
 
     /// Builds a request for any path on a family's server (`atl api`).
@@ -836,7 +967,7 @@ impl Client {
     /// Resolves, prepares, and sends one operation.
     pub async fn call(&self, service: &str, operation: &str, args: &CallArgs) -> Result<Response> {
         let (def, catalog, op) = self.resolve(service, operation)?;
-        let request = self.prepare(def, catalog, op, args)?;
+        let request = self.prepare_call(def, catalog, op, args).await?;
         self.execute(&request).await
     }
 }
@@ -888,7 +1019,7 @@ impl Client {
                     .join(", ")
             ))
         })?;
-        let request = self.prepare_raw(def.family, method, path, query, body)?;
+        let request = self.prepare_service_raw(def, method, path, query, body)?;
         self.execute(&request).await
     }
 
@@ -1413,6 +1544,20 @@ pub async fn cloud_id(site: &str) -> Result<String> {
                 "{url} returned no cloudId; check that `{site}` is an Atlassian Cloud site"
             ))
         })
+}
+
+/// A path parameter that identifies the caller's site, found from the login
+/// (see [`crate::catalog::Param::filled`]). The value indexes `Client::site_ids`.
+#[derive(Debug, Clone, Copy)]
+enum SiteId {
+    CloudId,
+    AssetsWorkspace,
+}
+
+/// The cloud ID in a gateway base URL (`https://api.atlassian.com/ex/jira/<id>`).
+fn gateway_cloud_id(base_url: &str) -> Option<&str> {
+    let (_, rest) = base_url.trim_end_matches('/').split_once("/ex/")?;
+    rest.split('/').nth(1).filter(|id| !id.is_empty())
 }
 
 /// The `api.atlassian.com` gateway base URL for a Cloud site.

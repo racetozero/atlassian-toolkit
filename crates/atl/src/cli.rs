@@ -830,17 +830,22 @@ fn raw_commands(def: &ServiceDef) -> impl Iterator<Item = Command> + '_ {
     ["get", "post", "put", "patch", "delete", "head", "options"]
         .into_iter()
         .map(move |method| {
-            Command::new(method)
-                .about(format!(
-                    "Send {} <path> to the {} server",
-                    method.to_ascii_uppercase(),
-                    def.family
-                ))
-                .arg(
-                    Arg::new("path")
-                        .required(true)
-                        .help("Path relative to the base URL, for example /rest/api/3/myself"),
+            let upper = method.to_ascii_uppercase();
+            let family = def.family;
+            let (about, path_help) = if def.cloud_root != atl_sdk::catalog::CloudRoot::Site {
+                (
+                    format!("Send {upper} <path> to the Atlassian API gateway (Cloud) or the {family} server (Data Center)"),
+                    "Path relative to the API gateway on Cloud (https://<site>/gateway/api for a site login) and to the base URL on Data Center",
                 )
+            } else {
+                (
+                    format!("Send {upper} <path> to the {family} server"),
+                    "Path relative to the base URL, for example /rest/api/3/myself",
+                )
+            };
+            Command::new(method)
+                .about(about)
+                .arg(Arg::new("path").required(true).help(path_help))
                 .arg(
                     Arg::new("params")
                         .long("params")
@@ -1252,7 +1257,7 @@ async fn run_service(
                 }
             }
         }
-        let mut request = client.prepare_raw(def.family, method, path, &query, body)?;
+        let mut request = client.prepare_service_raw(def, method, path, &query, body)?;
         request.headers.extend(headers(resource_matches)?);
         return send(
             client,
@@ -1302,7 +1307,7 @@ async fn run_service(
     {
         args.files = files.cloned().collect();
     }
-    let mut request = client.prepare(def, catalog, op, &args)?;
+    let mut request = client.prepare_call(def, catalog, op, &args).await?;
     request.headers.extend(headers(method_matches)?);
     send(client, global, out, request, Include::from(method_matches)).await
 }

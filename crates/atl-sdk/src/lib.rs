@@ -1,9 +1,10 @@
 //! Rust SDK for the Atlassian suite.
 //!
 //! Every public REST operation of Jira (platform, Software, Service
-//! Management), Confluence (v2 and v1), Bitbucket, Trello and the Atlassian
-//! Admin APIs is available on Atlassian Cloud and, where Atlassian publishes
-//! an OpenAPI document, on Data Center. Operations come from Atlassian's
+//! Management and its operations API), Assets, Confluence (v2 and v1),
+//! Bitbucket, Compass, Trello, the Atlassian Admin APIs and the audit log is
+//! available on Atlassian Cloud and, where Atlassian publishes an OpenAPI
+//! document, on Data Center. Operations come from Atlassian's
 //! OpenAPI documents, normalized at build time into [`catalog`]s.
 //!
 //! Each product has a typed API that works the same on Cloud and Data Center:

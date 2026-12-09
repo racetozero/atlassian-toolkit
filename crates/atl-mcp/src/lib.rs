@@ -504,7 +504,8 @@ impl Server {
     ) -> Result<String, String> {
         let request = self
             .client
-            .prepare(def, catalog, op, args)
+            .prepare_call(def, catalog, op, args)
+            .await
             .map_err(|err| error_text(&err))?;
         if page_all {
             let mut pager = Pager::new(&self.client, request, page_limit, Pager::DEFAULT_DELAY);

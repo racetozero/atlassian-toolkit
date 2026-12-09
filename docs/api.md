@@ -1,6 +1,6 @@
 # The `atl api` commands, output, errors and retries
 
-`atl api` has one command for each public REST operation: 3,085 in total, generated from Atlassian's OpenAPI specs.
+`atl api` has one command for each public REST operation: 3,695 in total, generated from Atlassian's OpenAPI specs.
 
 ```sh
 atl api jira --help                          # resources
@@ -14,13 +14,19 @@ atl schema jira.getIssue                     # parameters and request and respon
 | --------------- | ----------------------------------------------------------------- | ----: | ----------: |
 | `jira`          | issues, projects, workflows, users, fields, search                |   630 |         391 |
 | `jira-software` | boards, sprints, backlog, epics                                   |   105 |          46 |
-| `jsm`           | service desks, requests, customers, queues                        |    75 |           — |
+| `jsm`           | service desks, requests, customers, queues                        |    75 |          61 |
+| `jsm-ops`       | JSM operations: alerts, on-call schedules, escalations, teams     |   248 |           — |
+| `assets`        | object schemas, object types, objects, AQL search, imports        |    64 |          62 |
 | `confluence`    | Cloud REST v2; Data Center REST API                               |   252 |         183 |
 | `confluence-v1` | Cloud REST v1: CQL search, content, macros, templates             |   130 |           — |
-| `bitbucket`     | repositories, pull requests, pipelines, projects                  |   300 |         574 |
+| `bitbucket`     | repositories, pull requests, pipelines, projects                  |   297 |         574 |
+| `compass`       | components, metrics, events; on-call schedules, alerts, teams     |   159 |           — |
 | `trello`        | boards, lists, cards, members                                     |   261 |           — |
-| `admin`         | organizations, users, groups, policies, API access, data security |   114 |           — |
+| `admin`         | organizations, users, groups, policies, API access, data security |   126 |           — |
 | `admin-scim`    | user provisioning (SCIM 2.0)                                      |    24 |           — |
+| `audit-log`     | audit events and event queries of a Jira or Confluence site       |     7 |           — |
+
+`jsm-ops`, `assets`, `compass` and `audit-log` use your Jira login. On Cloud they run behind the Atlassian API gateway: `https://<site>/gateway/api` with a site login, and `https://api.atlassian.com` with a scoped token or OAuth. `atl` fills in the site's cloud ID and Assets workspace ID for you. To use other IDs, pass `--cloud-id` or `--workspace-id`.
 
 The deployment of your login picks the set of commands. For example, a Data Center Jira login gets the `/rest/api/2` commands, and a Cloud login gets `/rest/api/3`. To see the other set without a login, for `--help` or `--dry-run`, add `--deployment cloud|data-center`.
 

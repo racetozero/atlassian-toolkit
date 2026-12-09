@@ -44,7 +44,7 @@ Load the product skill for the commands: `atl-jira`, `atl-confluence`, `atl-bitb
 
 When no product command fits, `atl api` has every public Atlassian REST operation:
 
-- `atl services --agent` lists the services: jira, jira-software, jsm, confluence, confluence-v1, bitbucket, trello, admin, admin-scim.
+- `atl services --agent` lists the services: jira, jira-software, jsm, jsm-ops, assets, confluence, confluence-v1, bitbucket, compass, trello, admin, admin-scim, audit-log.
 - `atl api SERVICE --help` lists resources; `atl api SERVICE RESOURCE --help` lists methods.
 - `atl schema SERVICE.OPERATION_ID --agent` shows the parameters (with their flags), body and response.
 - `atl api SERVICE RESOURCE METHOD --agent --PARAM-FLAG VALUE [--params '{"name":"v"}'] [--json '{...}' | --json @file | --json -]`

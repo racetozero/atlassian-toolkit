@@ -831,3 +831,215 @@ async fn paging_never_follows_a_next_link_to_another_server() {
         "no request to the other server"
     );
 }
+
+#[tokio::test]
+async fn gateway_services_find_the_site_ids_once_and_use_the_site_gateway() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/_edge/tenant_info"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "cloudId": "c1" })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/rest/servicedeskapi/assets/workspace"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "values": [{ "workspaceId": "w1" }] })),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    for route in [
+        "/gateway/api/jsm/ops/api/c1/v1/teams",
+        "/gateway/api/compass/cloud/c1/ops/v1/schedules",
+        "/gateway/api/jsm/assets/workspace/w1/v1/objectschema/list",
+    ] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "route": route })))
+            .mount(&server)
+            .await;
+    }
+    let client = Client::with_connections([(
+        Family::Jira,
+        connection(&server, Deployment::Cloud, basic()),
+    )]);
+
+    let none = CallArgs::default();
+    for (service, operation, route) in [
+        (
+            "jsm-ops",
+            "getTeams",
+            "/gateway/api/jsm/ops/api/c1/v1/teams",
+        ),
+        (
+            "jsm-ops",
+            "getTeams",
+            "/gateway/api/jsm/ops/api/c1/v1/teams",
+        ),
+        (
+            "compass",
+            "listSchedules",
+            "/gateway/api/compass/cloud/c1/ops/v1/schedules",
+        ),
+        (
+            "assets",
+            "Schema - List",
+            "/gateway/api/jsm/assets/workspace/w1/v1/objectschema/list",
+        ),
+        (
+            "assets",
+            "Schema - List",
+            "/gateway/api/jsm/assets/workspace/w1/v1/objectschema/list",
+        ),
+    ] {
+        let response = client
+            .call(service, operation, &none)
+            .await
+            .unwrap_or_else(|err| panic!("{service} {operation}: {err}"));
+        assert_eq!(response.json(), Some(json!({ "route": route })));
+    }
+
+    // A given ID wins, and raw paths are relative to the gateway too.
+    let (service, catalog, op) = client.resolve("jsm-ops", "getTeams").expect("resolve");
+    let request = client
+        .prepare_call(service, catalog, op, &none.clone().param("cloud-id", "c2"))
+        .await
+        .expect("prepare");
+    assert!(
+        request
+            .url
+            .path()
+            .ends_with("/gateway/api/jsm/ops/api/c2/v1/teams")
+    );
+    let response = client
+        .request(
+            "jsm-ops",
+            HttpMethod::Get,
+            "/jsm/ops/api/c1/v1/teams",
+            &Map::new(),
+            None,
+        )
+        .await
+        .expect("raw request");
+    assert!(response.json().is_some());
+}
+
+#[tokio::test]
+async fn a_gateway_login_uses_the_servers_the_documents_name() {
+    let server = MockServer::start().await;
+    // JSM operations names https://api.atlassian.com as its server; Assets
+    // names https://api.atlassian.com/ex/jira/{cloudId}. The cloud ID comes
+    // from the base URL, so no lookup is sent.
+    for route in [
+        "/jsm/ops/api/c9/v1/teams",
+        "/ex/jira/c9/rest/servicedeskapi/assets/workspace",
+        "/ex/jira/c9/jsm/assets/workspace/w9/v1/objectschema/list",
+    ] {
+        let body = if route.ends_with("/assets/workspace") {
+            json!({ "values": [{ "workspaceId": "w9" }] })
+        } else {
+            json!({ "route": route })
+        };
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    let conn = Connection::new(
+        Deployment::Cloud,
+        format!("{}/ex/jira/c9", server.uri()),
+        basic(),
+    );
+    let client = Client::with_connections([(Family::Jira, conn)]);
+
+    let none = CallArgs::default();
+    for (service, operation, route) in [
+        ("jsm-ops", "getTeams", "/jsm/ops/api/c9/v1/teams"),
+        (
+            "assets",
+            "Schema - List",
+            "/ex/jira/c9/jsm/assets/workspace/w9/v1/objectschema/list",
+        ),
+    ] {
+        let response = client
+            .call(service, operation, &none)
+            .await
+            .unwrap_or_else(|err| panic!("{service} {operation}: {err}"));
+        assert_eq!(response.json(), Some(json!({ "route": route })));
+    }
+}
+
+#[tokio::test]
+async fn a_site_without_assets_says_how_to_continue() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/rest/servicedeskapi/assets/workspace"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "values": [] })))
+        .mount(&server)
+        .await;
+    let client = Client::with_connections([(
+        Family::Jira,
+        connection(&server, Deployment::Cloud, basic()),
+    )]);
+
+    let err = client
+        .call("assets", "Schema - List", &CallArgs::default())
+        .await
+        .expect_err("no workspace");
+    assert!(matches!(err, Error::Invalid(_)), "{err:?}");
+    assert!(
+        err.to_string().contains("has no Assets workspace")
+            && err.to_string().contains("--workspace-id"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn gateway_services_prepare_without_a_login() {
+    let client = Client::with_connections([]);
+    let (service, catalog, op) = client.resolve("jsm-ops", "getTeams").expect("resolve");
+    let request = client
+        .prepare_call(service, catalog, op, &CallArgs::default())
+        .await
+        .expect("dry runs need no credentials");
+    assert_eq!(
+        request.url.as_str(),
+        "https://your-domain.atlassian.net/gateway/api/jsm/ops/api/your-cloud-id/v1/teams"
+    );
+}
+
+#[test]
+fn data_center_has_service_management_and_assets_on_the_site() {
+    let client = Client::with_connections([(
+        Family::Jira,
+        Connection::new(
+            Deployment::DataCenter,
+            "https://jira.example.com",
+            Auth::Bearer {
+                token: "pat".into(),
+            },
+        ),
+    )]);
+    for (service, operation, url) in [
+        (
+            "jsm",
+            "getServiceDesks",
+            "https://jira.example.com/rest/servicedeskapi/servicedesk",
+        ),
+        (
+            "assets",
+            "findObjectSchemas",
+            "https://jira.example.com/rest/assets/1.0/objectschema/list",
+        ),
+    ] {
+        let (def, catalog, op) = client.resolve(service, operation).expect("resolve");
+        let request = client
+            .prepare(def, catalog, op, &CallArgs::default())
+            .expect("prepare");
+        assert_eq!(request.url.as_str(), url);
+    }
+}

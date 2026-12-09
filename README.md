@@ -55,7 +55,7 @@ Then sign in with `atl auth login` ([details](#sign-in)).
 - **Skills for your agent.** One core skill and one per product teach the commands. Install them with `npx skills add racetozero/atlassian-toolkit` or `atl skill --install`.
 - **Safe by default for automation.** A read-only login blocks every write in the CLI, the MCP server and the SDKs alike.
 - **Cloud and Data Center.** One tool and one set of commands for both, so a migration does not change your scripts.
-- **Every API, not only the common ones.** `atl api` reaches all 3,085 public Atlassian REST operations with your normal login.
+- **Every API, not only the common ones.** `atl api` reaches all 3,695 public Atlassian REST operations with your normal login.
 - **Confluence in Markdown.** Pull pages to Markdown, edit them in your editor, keep them in git, and push them back.
 - **Knows your branch.** On `feature/ABC-123-login-fix`, `atl jira issue view` opens `ABC-123` without the key.
 - **Output for the reader.** Tables in a terminal, JSON in a pipe, plus CSV, `--select` and `--jq` when you need them.
@@ -130,7 +130,7 @@ To see every command, read [the command guide](docs/commands.md) or add `--help`
 
 ## When there's no command for it
 
-The everyday commands cover common work. For everything else, `atl api` gives you every public Atlassian REST API: 3,085 operations, built from Atlassian's own API specs. You use your normal login, and you don't write any HTTP code.
+The everyday commands cover common work. For everything else, `atl api` gives you every public Atlassian REST API: 3,695 operations, built from Atlassian's own API specs. You use your normal login, and you don't write any HTTP code.
 
 ```sh
 atl api jira issues get-issue --issue-id-or-key ABC-12

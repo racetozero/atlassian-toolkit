@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `atl api` has 610 more operations, 3,695 in all, from Atlassian's newer
+  OpenAPI documents:
+  - `jsm-ops`: Jira Service Management operations (alerts, on-call
+    schedules, escalations, teams, status pages), the successor to Opsgenie.
+  - `assets`: Assets object schemas, object types, objects, AQL search and
+    imports, on Cloud and Data Center.
+  - `compass`: Compass components, metrics and events, and its on-call
+    operations API.
+  - `audit-log`: audit events and event queries of a Jira or Confluence
+    Cloud site.
+  - `jsm` on Data Center (`/rest/servicedeskapi`), now that Atlassian
+    publishes its document.
+  - `admin`: the organization usage meters and per-account meter limits.
+- `jsm-ops`, `assets`, `compass` and `audit-log` use the Jira login. On Cloud
+  they go through the site's API gateway, and `atl` finds the cloud ID and
+  the Assets workspace ID when you leave them out.
+- Rust: `Client::prepare_call` fills in those IDs before it prepares a
+  request, and `Client::call` uses it. `Client::prepare_service_raw` makes a
+  raw path relative to the gateway, and `Client::request` uses it.
+
+### Changed
+
+- The Data Center documents are now Confluence 11.1.0 and Bitbucket 11.0
+  (the same operations as before).
+
+### Removed
+
+- Bitbucket Cloud's code search operations (`searchWorkspace`, `searchTeam`
+  and `searchAccount`), which Atlassian removed from its document.
+
 ## 0.0.3
 
 ### Breaking

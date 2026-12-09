@@ -66,7 +66,7 @@ By default the server has two kinds of tools:
 - **Task tools:** 136 tools such as `atl_jira_issue_list`, `atl_jira_issue_move` and `atl_confluence_page_get`. They run the same code as the CLI commands. To hide them, add `--no-tasks`.
 - **Three operation tools** that reach every API operation: `atlassian_search_operations`, `atlassian_describe_operation` and `atlassian_call_operation`.
 
-`--mode full` gives one tool for each operation instead, which is about 1,900 tools for all services. Use `--services` and `--resources` to select fewer: `--services jira --resources issues,issue-search` gives 31 tools.
+`--mode full` gives one tool for each operation instead, which is about 2,400 tools for all Cloud services. Use `--services` and `--resources` to select fewer: `--services jira --resources issues,issue-search` gives 31 tools.
 
 Operation results get the same cleanup as `atl api --agent`: no `self` links, avatars, `_expandable` or null fields, and ADF as Markdown.
 

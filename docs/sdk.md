@@ -14,7 +14,7 @@ Each SDK has:
 - one namespace per product (`jira`, `confluence`, `bitbucket`, `jsm`, `trello`, `admin`) with a typed method for each task
 - typed results: pydantic models in Python, interfaces in TypeScript, structs in Rust
 - `task(name, args)` to run any task by name
-- `call(service, operation, ...)` for any of the 3,085 generated REST operations
+- `call(service, operation, ...)` for any of the 3,695 generated REST operations
 - `request(service, method, path, ...)` for any path
 - `tasks()`, which returns the name, description, and JSON Schemas of the arguments and the result of each task
 - the Markdown converters

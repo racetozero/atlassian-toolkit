@@ -28,6 +28,23 @@ pub struct ServiceDef {
     pub data_center: Option<&'static str>,
     /// Shown when the service has no variant for the requested deployment.
     pub data_center_note: Option<&'static str>,
+    /// What the Cloud catalog's paths are relative to.
+    pub cloud_root: CloudRoot,
+}
+
+/// What a Cloud catalog's paths are relative to. Data Center paths are
+/// always relative to the base URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudRoot {
+    /// The base URL of the login.
+    Site,
+    /// The Atlassian API gateway: `https://<site>/gateway/api` for a site
+    /// login, `https://api.atlassian.com` for a scoped-token or OAuth login
+    /// (whose base URL is `https://api.atlassian.com/ex/jira/<cloudId>`).
+    Gateway,
+    /// Like [`CloudRoot::Gateway`], except that a scoped-token or OAuth login
+    /// uses its own `.../ex/jira/<cloudId>` base URL (Assets).
+    JiraGateway,
 }
 
 impl ServiceDef {
@@ -47,6 +64,7 @@ static SERVICES: &[ServiceDef] = &[
         cloud: Some("jira-cloud"),
         data_center: Some("jira-dc"),
         data_center_note: None,
+        cloud_root: CloudRoot::Site,
     },
     ServiceDef {
         name: "jira-software",
@@ -55,16 +73,34 @@ static SERVICES: &[ServiceDef] = &[
         cloud: Some("jira-software-cloud"),
         data_center: Some("jira-software-dc"),
         data_center_note: None,
+        cloud_root: CloudRoot::Site,
     },
     ServiceDef {
         name: "jsm",
         title: "Jira Service Management: service desks, requests, customers, queues",
         family: Family::Jira,
         cloud: Some("jsm-cloud"),
+        data_center: Some("jsm-dc"),
+        data_center_note: None,
+        cloud_root: CloudRoot::Site,
+    },
+    ServiceDef {
+        name: "jsm-ops",
+        title: "Jira Service Management operations: alerts, on-call schedules, escalations, teams, status pages",
+        family: Family::Jira,
+        cloud: Some("jsm-ops-cloud"),
         data_center: None,
-        data_center_note: Some(
-            "Atlassian publishes no OpenAPI document for Jira Service Management Data Center; use `atl jsm` (the task commands work on Data Center) or `atl api jira get /rest/servicedeskapi/...`",
-        ),
+        data_center_note: Some("Jira Service Management operations exist only on Atlassian Cloud"),
+        cloud_root: CloudRoot::Gateway,
+    },
+    ServiceDef {
+        name: "assets",
+        title: "Assets: object schemas, object types, objects, AQL search, imports",
+        family: Family::Jira,
+        cloud: Some("assets-cloud"),
+        data_center: Some("assets-dc"),
+        data_center_note: None,
+        cloud_root: CloudRoot::JiraGateway,
     },
     ServiceDef {
         name: "confluence",
@@ -73,6 +109,7 @@ static SERVICES: &[ServiceDef] = &[
         cloud: Some("confluence-cloud"),
         data_center: Some("confluence-dc"),
         data_center_note: None,
+        cloud_root: CloudRoot::Site,
     },
     ServiceDef {
         name: "confluence-v1",
@@ -81,6 +118,7 @@ static SERVICES: &[ServiceDef] = &[
         cloud: Some("confluence-v1-cloud"),
         data_center: None,
         data_center_note: Some("on Data Center the v1-style API is `atl api confluence`"),
+        cloud_root: CloudRoot::Site,
     },
     ServiceDef {
         name: "bitbucket",
@@ -89,6 +127,16 @@ static SERVICES: &[ServiceDef] = &[
         cloud: Some("bitbucket-cloud"),
         data_center: Some("bitbucket-dc"),
         data_center_note: None,
+        cloud_root: CloudRoot::Site,
+    },
+    ServiceDef {
+        name: "compass",
+        title: "Compass: components, metrics, events; on-call schedules, alerts, teams",
+        family: Family::Jira,
+        cloud: Some("compass-cloud"),
+        data_center: None,
+        data_center_note: Some("Compass exists only on Atlassian Cloud"),
+        cloud_root: CloudRoot::Gateway,
     },
     ServiceDef {
         name: "trello",
@@ -97,6 +145,7 @@ static SERVICES: &[ServiceDef] = &[
         cloud: Some("trello-cloud"),
         data_center: None,
         data_center_note: Some("Trello exists only on Atlassian Cloud"),
+        cloud_root: CloudRoot::Site,
     },
     ServiceDef {
         name: "admin",
@@ -105,6 +154,7 @@ static SERVICES: &[ServiceDef] = &[
         cloud: Some("admin-cloud"),
         data_center: None,
         data_center_note: Some("the Atlassian Admin APIs exist only on Atlassian Cloud"),
+        cloud_root: CloudRoot::Site,
     },
     ServiceDef {
         name: "admin-scim",
@@ -113,6 +163,18 @@ static SERVICES: &[ServiceDef] = &[
         cloud: Some("admin-scim-cloud"),
         data_center: None,
         data_center_note: Some("SCIM user provisioning exists only on Atlassian Cloud"),
+        cloud_root: CloudRoot::Site,
+    },
+    ServiceDef {
+        name: "audit-log",
+        title: "Audit log: events and event queries of a Jira or Confluence Cloud site",
+        family: Family::Jira,
+        cloud: Some("audit-log-cloud"),
+        data_center: None,
+        data_center_note: Some(
+            "this audit log API exists only on Atlassian Cloud; on Data Center use the auditing operations of `atl api jira` or `atl api confluence`",
+        ),
+        cloud_root: CloudRoot::Gateway,
     },
 ];
 
@@ -147,14 +209,20 @@ embedded!(
     "jira-software-cloud",
     "jira-software-dc",
     "jsm-cloud",
+    "jsm-dc",
+    "jsm-ops-cloud",
+    "assets-cloud",
+    "assets-dc",
     "confluence-cloud",
     "confluence-dc",
     "confluence-v1-cloud",
     "bitbucket-cloud",
     "bitbucket-dc",
+    "compass-cloud",
     "trello-cloud",
     "admin-cloud",
     "admin-scim-cloud",
+    "audit-log-cloud",
 );
 
 include!(concat!(env!("OUT_DIR"), "/operation_counts.rs"));
@@ -302,7 +370,14 @@ pub struct Param {
     pub flag: Cow<'static, str>,
     #[serde(rename = "in")]
     pub location: ParamLocation,
+    /// False for path parameters that `atl` finds itself (see `filled`);
+    /// [`crate::Client::prepare`] still needs every path parameter.
     pub required: bool,
+    /// A path parameter that identifies the caller's own site (`cloudId`,
+    /// the Assets `workspaceId`). [`crate::Client::prepare_call`] finds it
+    /// from the login when the caller leaves it out.
+    #[serde(default)]
+    pub filled: bool,
     #[serde(borrow, default)]
     pub description: Option<Cow<'static, str>>,
     #[serde(borrow, default)]
